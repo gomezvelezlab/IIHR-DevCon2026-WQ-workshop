@@ -244,16 +244,56 @@ def solve_ivp_fun(
     return np.concatenate((storage_rates, fluxes.to_array()))
 
 
+def _hourly_gamma_weights(
+    hours: int, shape: float, scale_seconds: float
+) -> NDArray[np.float64]:
+    """Fractions of one hour's inflow arriving in that hour and later hours.
+
+    Hydrology supplies hourly means, so we assume uniform entry throughout
+    each hour and average arrivals over the outlet hour too. Placing the
+    whole volume at the start would advance some arrivals. If coupling
+    supplies instantaneous rates, integrate the time-varying inflow using
+    the solver's timing and average at the outlet only as needed.
+    """
+    if not (0 < shape < np.inf and 0 < scale_seconds < np.inf):
+        raise ValueError("Gamma routing shape and scale must be finite and positive.")
+
+    scale_h = scale_seconds / SECONDS_PER_HOUR
+    edges = np.arange(hours + 1, dtype=float)
+    x = edges / scale_h
+
+    def bin_mass(n: float) -> NDArray[np.float64]:
+        # Difference the CDF in the early bins and the survival function
+        # in the tail to avoid subtracting nearly equal values close to one.
+        return np.where(
+            x[1:] <= n,
+            np.diff(scipy.special.gammainc(n, x)),
+            -np.diff(scipy.special.gammaincc(n, x)),
+        )
+
+    # For travel time t = k + f hours, a fraction f of uniform entries
+    # arrives in hour k+1 and the rest in hour k. Integrate f = t-k using
+    # t * gamma_pdf(t, n, a) = n * a * gamma_pdf(t, n+1, a).
+    mass = bin_mass(shape)
+    first_moment = shape * scale_h * bin_mass(shape + 1)
+    # Bound the split against roundoff without changing the bin's mass.
+    later = np.clip(first_moment - edges[:-1] * mass, 0.0, mass)
+    weights = mass - later
+    weights[1:] += later[:-1]
+    return weights
+
+
 def route_flux_to_discharge(
     fluxes_into_channel: NDArray[Any],
     params: HydrologyParameters,
 ) -> NDArray[Any]:
-    """Route channel inflow flux to outlet discharge using gamma UH."""
-    time_axis = np.arange(0, len(fluxes_into_channel), dtype=float) * SECONDS_PER_HOUR  # [s]
-    unit_hydrograph = gamma_hydrograph(time_axis, params.n_gu, params.a_gu_seconds)
-    # Discrete convolution approximates the continuous integral:
-    # q_out(t) = integral(q_in(t-tau) * h(tau) d tau), so multiply by dt.
-    outlet_flux = np.convolve(fluxes_into_channel, unit_hydrograph)[
-        : len(fluxes_into_channel)
-    ] * SECONDS_PER_HOUR  # [m s-1]
+    """Route hourly mean channel inflow [m/s] to hourly mean discharge [m³/s]."""
+    hours = len(fluxes_into_channel)
+    weights = _hourly_gamma_weights(hours, params.n_gu, params.a_gu_seconds)
+    weights = np.trim_zeros(weights, trim="b")
+    if not weights.size:
+        return np.zeros(hours, dtype=float)
+    # Weights already integrate over time. Leave arrivals beyond the record
+    # in transit, even for records shorter than the hydrograph.
+    outlet_flux = np.convolve(fluxes_into_channel, weights)[:hours]
     return outlet_flux * (params.area_km2 * 1e6)  # [m3 s-1]

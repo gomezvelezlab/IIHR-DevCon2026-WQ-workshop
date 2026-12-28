@@ -21,6 +21,7 @@ class HydrologySimulationResult:
 
     States are end-of-hour storages [m]. Fluxes are hourly mean rates
     [m/s]. Multiply by 3600 s to obtain each hour's water depth [m].
+    Discharge is the mean routed outlet flow over the same hour [m³/s].
     """
 
     discharge_cms: pd.Series
