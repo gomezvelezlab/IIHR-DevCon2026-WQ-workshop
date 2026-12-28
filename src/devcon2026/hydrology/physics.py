@@ -229,14 +229,19 @@ def solve_ivp_fun(
     params: HydrologyParameters,
     forcings: HydrologyForcings,
 ) -> NDArray[Any]:
-    """RHS callback for ``scipy.integrate.solve_ivp``."""
+    """Compute storage derivatives and, when requested, cumulative flux derivatives."""
     states = HydrologyStates.from_array(y)
     # Below floating-point resolution at the ET scale, taper the exponential
     # tail continuously so the solver's squared error estimate cannot underflow.
     if 0.0 < states.s_s < params.soil_roundoff:
         states.s_s *= states.s_s / params.soil_roundoff
     fluxes = compute_fluxes(t, states, params, forcings)
-    return fluxes.compute_derivatives().to_array()
+    storage_rates = fluxes.compute_derivatives().to_array()
+    if y.size == storage_rates.size:
+        return storage_rates
+    # The trailing variables accumulate depths [m] from the very same
+    # process rates [m/s] that update storage on each solver step.
+    return np.concatenate((storage_rates, fluxes.to_array()))
 
 
 def route_flux_to_discharge(

@@ -19,8 +19,8 @@ TileDrainageMethod = Literal["relative_storage", "water_table", "none"]
 class HydrologySimulationResult:
     """Hourly results indexed by interval start.
 
-    States and fluxes are end-of-hour values except for snowmelt (f_sm),
-    which is the mean melt rate over the hour.
+    States are end-of-hour storages [m]. Fluxes are hourly mean rates
+    [m/s]. Multiply by 3600 s to obtain each hour's water depth [m].
     """
 
     discharge_cms: pd.Series
@@ -57,8 +57,8 @@ class HydrologyDerivatives(ArrayConvertible):
 
 
 @dataclass
-class HydrologyFluxes:
-    """Instantaneous hydrologic fluxes for a model time step."""
+class HydrologyFluxes(ArrayConvertible):
+    """Hydrologic rates [m/s], instantaneous in the RHS or averaged for output."""
 
     p_sn: float = field(metadata={"unit": "m/s", "description": "snow precipitation"})
     f_sm: float = field(metadata={"unit": "m/s", "description": "snowmelt"})

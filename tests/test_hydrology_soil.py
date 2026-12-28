@@ -2,8 +2,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from devcon2026.hydrology import HydrologyParameters, HydrologyStates, simulate
+from devcon2026.hydrology import HydrologyForcings, HydrologyParameters, HydrologyStates, simulate
 from devcon2026.hydrology.constants import SECONDS_PER_HOUR
+from devcon2026.hydrology.physics import compute_fluxes
 
 
 def _weather(rain_mm: list[float], ref_et_mm_hr: list[float]) -> pd.DataFrame:
@@ -22,6 +23,7 @@ def test_dry_soil_stays_empty_until_rain() -> None:
     result = simulate(forcing, params, initial)
 
     assert (result.states.s_s.iloc[:48] == 0.0).all()
+    assert result.fluxes.e_a.iloc[0] * SECONDS_PER_HOUR == pytest.approx(initial.s_s, abs=1e-15)
     assert (result.fluxes[["e_a", "q_sc", "q_sgwa"]].iloc[1:48] == 0.0).all().all()
     assert (result.states[["s_gwa", "s_gwp"]] >= params.min_storage).all().all()
     # With beta_s = 2 and no ET or vertical drainage, dS/dP = 1 - (S/Smax)^2.
@@ -49,9 +51,16 @@ def test_light_rain_can_sustain_trace_water_under_high_et() -> None:
     initial = HydrologyStates(s_sn=0.0, s_s=0.0, s_gwa=0.1, s_gwp=0.1)
     result = simulate(_weather([0.1], [0.6]), params, initial)
 
-    # By the end of the hour this shallow store should be in equilibrium.
+    # The hourly mean must account for the water retained during rewetting.
     assert 0.0 < result.states.s_s.iloc[0] < params.min_storage
-    rates = result.fluxes.iloc[0]
+    means = result.fluxes.iloc[0]
+    net = means.p_r - means.e_a - means.q_sc - means.q_sgwa
+    assert net * SECONDS_PER_HOUR == pytest.approx(result.states.s_s.iloc[0], abs=1e-15)
+
+    # The instantaneous rates at the end of the hour are in equilibrium.
+    end = HydrologyStates(**result.states.iloc[0].to_dict())
+    forcing = HydrologyForcings(p_t=0.0001 / SECONDS_PER_HOUR, t=30.0, e_p=0.0006 / SECONDS_PER_HOUR)
+    rates = compute_fluxes(result.states.index[0].timestamp() + SECONDS_PER_HOUR, end, params, forcing)
     assert rates.e_a + rates.q_sc + rates.q_sgwa == pytest.approx(rates.p_r, abs=1e-16)
 
 

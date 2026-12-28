@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from collections.abc import Iterable
+from dataclasses import asdict, fields
 
 import numpy as np
 import pandas as pd
@@ -12,7 +12,7 @@ from scipy.integrate import solve_ivp
 from tqdm.auto import tqdm
 
 from .constants import MILLIMETERS_PER_HOUR_TO_METERS_PER_SECOND, SECONDS_PER_HOUR
-from .physics import compute_fluxes, potential_snowmelt, route_flux_to_discharge, solve_ivp_fun
+from .physics import potential_snowmelt, route_flux_to_discharge, solve_ivp_fun
 from .types import HydrologyFluxes, HydrologyForcings, HydrologyParameters
 from .types import HydrologySimulationResult, HydrologyStates
 
@@ -45,6 +45,8 @@ def simulate(
 ) -> HydrologySimulationResult:
     """Run the hydrologic model over forcing time steps and return outputs."""
     y: NDArray[np.float64] = initial_states.to_array()
+    n_states = y.size
+    zero_depths = np.zeros(len(fields(HydrologyFluxes)))
     snow_roundoff = np.spacing(params.m_sn)
     soil_roundoff = params.soil_roundoff
     flux_history: list[HydrologyFluxes] = []
@@ -91,10 +93,11 @@ def simulate(
             soil_input += melt_potential
         max_step = min(max_step, _soil_step_limit(y[1], soil_input, forcings.e_p, params))
 
+        # Only the storages carry over. Start each flux integral at zero.
         sol = solve_ivp(
             solve_ivp_fun,
             (t_start, t_end),
-            y,
+            np.concatenate((y, zero_depths)),
             args=(params, forcings),
             method="DOP853",
             max_step=max_step,
@@ -102,7 +105,10 @@ def simulate(
         if not sol.success:
             raise RuntimeError(f"Solver failed at {current_time}: {sol.message}")
 
-        y = sol.y[:, -1].copy()
+        # Storage adjustments below are separate from physical flows.
+        y = sol.y[:n_states, -1].copy()
+        mean_rates = sol.y[n_states:, -1] / SECONDS_PER_HOUR
+        flux_history.append(HydrologyFluxes.from_array(mean_rates))
         # Only groundwater retains a positive storage minimum.
         y[2:] = np.maximum(params.min_storage, y[2:])
         # Discard only roundoff at the respective snowmelt and ET scales.
@@ -115,15 +121,7 @@ def simulate(
         if y[1] < soil_roundoff:
             y[1] = 0.0
 
-        current_state = HydrologyStates.from_array(y)
-        states_history.append(current_state)
-        fluxes = compute_fluxes(t_end, current_state, params, forcings)
-        # The snow balance gives the mean melt rate even if the pack melted
-        # early in the hour. The end-of-hour rate alone misses that water.
-        if melt_potential > 0:
-            snow_loss = (snow_start - current_state.s_sn) / SECONDS_PER_HOUR
-            fluxes.f_sm = max(0.0, fluxes.p_sn + snow_loss)
-        flux_history.append(fluxes)
+        states_history.append(HydrologyStates.from_array(y))
 
     fluxes_into_channel = np.array(
         [f.fluxes_into_channel() for f in flux_history], dtype=float
