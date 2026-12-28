@@ -11,8 +11,8 @@ from numpy.typing import NDArray
 from scipy.integrate import solve_ivp
 from tqdm.auto import tqdm
 
-from .constants import MILLIMETERS_PER_HOUR_TO_METERS_PER_SECOND
-from .physics import compute_fluxes, route_flux_to_discharge, solve_ivp_fun
+from .constants import MILLIMETERS_PER_HOUR_TO_METERS_PER_SECOND, SECONDS_PER_HOUR
+from .physics import compute_fluxes, potential_snowmelt, route_flux_to_discharge, solve_ivp_fun
 from .types import HydrologyFluxes, HydrologyForcings, HydrologyParameters
 from .types import HydrologySimulationResult, HydrologyStates
 
@@ -26,6 +26,7 @@ def simulate(
 ) -> HydrologySimulationResult:
     """Run the hydrologic model over forcing time steps and return outputs."""
     y: NDArray[np.float64] = initial_states.to_array()
+    snow_roundoff = np.spacing(params.m_sn)
     flux_history: list[HydrologyFluxes] = []
     states_history: list[HydrologyStates] = []
     time_index = pd.DatetimeIndex(forcing_df["time"])
@@ -58,21 +59,44 @@ def simulate(
         t_start = current_time.timestamp()
         t_end = (current_time + pd.Timedelta(hours=1)).timestamp()
 
+        snow_start = y[0]
+        melt_potential = potential_snowmelt(forcings.t, params)
+        snowing = forcings.t <= params.t_0 and forcings.p_t > 0
+        # Near zero, snow decays on the timescale m_sn / melt_potential.
+        # Limit internal steps during melt to resolve a nearly empty pack.
+        max_step = np.inf
+        if melt_potential > 0 and (snow_start > 0 or snowing):
+            max_step = params.m_sn / melt_potential
+
         sol = solve_ivp(
             solve_ivp_fun,
             (t_start, t_end),
             y,
             args=(params, forcings),
             method="DOP853",
+            max_step=max_step,
         )
         if not sol.success:
             raise RuntimeError(f"Solver failed at {current_time}: {sol.message}")
 
-        y = np.maximum(params.min_storage, sol.y[:, -1]).astype(np.float64)
+        y = sol.y[:, -1].copy()
+        # Only soil and groundwater retain the minimum liquid storage.
+        y[1:] = np.maximum(params.min_storage, y[1:])
+        # Discard only roundoff at the snowmelt storage scale.
+        if y[0] < -snow_roundoff:
+            raise RuntimeError(f"Negative snow storage at {current_time}: {y[0]} m")
+        if y[0] < snow_roundoff:
+            y[0] = 0.0
 
         current_state = HydrologyStates.from_array(y)
         states_history.append(current_state)
-        flux_history.append(compute_fluxes(t_end, current_state, params, forcings))
+        fluxes = compute_fluxes(t_end, current_state, params, forcings)
+        # The snow balance gives the mean melt rate even if the pack melted
+        # early in the hour. The end-of-hour rate alone misses that water.
+        if melt_potential > 0:
+            snow_loss = (snow_start - current_state.s_sn) / SECONDS_PER_HOUR
+            fluxes.f_sm = max(0.0, fluxes.p_sn + snow_loss)
+        flux_history.append(fluxes)
 
     fluxes_into_channel = np.array(
         [f.fluxes_into_channel() for f in flux_history], dtype=float

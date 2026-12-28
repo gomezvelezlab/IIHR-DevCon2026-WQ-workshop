@@ -167,6 +167,11 @@ def tile_drainage_flux(s_gwa: float, params: HydrologyParameters) -> float:
     raise ValueError(f"Unknown tile drainage method: {params.tile_drainage_method}")
 
 
+def potential_snowmelt(temperature_c: float, params: HydrologyParameters) -> float:
+    """Degree-day melt rate for an unlimited snow supply [m/s]."""
+    return max(0.0, params.k_sn * temperature_c)
+
+
 def compute_fluxes(
     t: float,
     states: HydrologyStates,
@@ -182,8 +187,8 @@ def compute_fluxes(
     p_sn = np.where(forcings.t > params.t_0, 0.0, forcings.p_t)  # [m s-1]
     p_r = forcings.p_t - p_sn  # [m s-1]
 
-    f_sm_pot = max(0.0, params.k_sn * forcings.t)  # [m s-1]
-    f_sm = f_sm_pot * (1 - np.exp(-(s_sn / params.m_sn)))  # [m s-1]
+    f_sm_pot = potential_snowmelt(forcings.t, params)
+    f_sm = f_sm_pot * -np.expm1(-s_sn / params.m_sn)  # [m s-1]
 
     e_a = (
         params.c_e

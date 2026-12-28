@@ -16,7 +16,11 @@ TileDrainageMethod = Literal["relative_storage", "water_table", "none"]
 
 @dataclass
 class HydrologySimulationResult:
-    """Container for main simulation outputs indexed by model time."""
+    """Hourly results indexed by interval start.
+
+    States and fluxes are end-of-hour values except for snowmelt (f_sm),
+    which is the mean melt rate over the hour.
+    """
 
     discharge_cms: pd.Series
     states: pd.DataFrame
@@ -213,7 +217,7 @@ class HydrologyParameters:
 
     min_storage: float = field(
         default=0.001,
-        metadata={"unit": "m", "description": "minimum storage"},
+        metadata={"unit": "m", "description": "minimum soil and groundwater storage"},
     )
 
     def with_updates(self, updates: dict[str, Any]) -> "HydrologyParameters":
