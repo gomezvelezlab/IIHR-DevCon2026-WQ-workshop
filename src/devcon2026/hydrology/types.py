@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from math import ulp
 from typing import Any
 from typing import Literal
 
@@ -217,8 +218,13 @@ class HydrologyParameters:
 
     min_storage: float = field(
         default=0.001,
-        metadata={"unit": "m", "description": "minimum soil and groundwater storage"},
+        metadata={"unit": "m", "description": "minimum groundwater storage"},
     )
+
+    @property
+    def soil_roundoff(self) -> float:
+        """Floating-point resolution at the soil ET storage scale [m]."""
+        return ulp(self.m_s * self.s_max)
 
     def with_updates(self, updates: dict[str, Any]) -> "HydrologyParameters":
         """Return a copy with selected parameter updates."""

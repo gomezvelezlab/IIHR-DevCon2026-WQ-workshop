@@ -17,6 +17,25 @@ from .types import HydrologyFluxes, HydrologyForcings, HydrologyParameters
 from .types import HydrologySimulationResult, HydrologyStates
 
 
+def _soil_step_limit(
+    soil_start: float, input_rate: float, ref_et: float, params: HydrologyParameters
+) -> float:
+    """Resolve the fastest soil depletion timescale possible this hour [s]."""
+    # Bound storage using all available rain and potential melt, then bound
+    # losses using that wettest state and unrestricted ET.
+    upper = soil_start + input_rate * SECONDS_PER_HOUR
+    if upper == 0.0:
+        return np.inf
+    drainage = (input_rate + params.k_sgw) * (upper / params.s_max) ** params.beta_s
+    et = params.c_e * ref_et * (1 + params.m_s)
+    lower = max(0.0, soil_start - (et + drainage) * SECONDS_PER_HOUR)
+
+    # ET per unit storage peaks at the dry end. Runoff and recharge per
+    # unit storage peak at the wet end for the model's beta_s >= 1.
+    loss_rate = et / (lower + params.m_s * params.s_max) + drainage / upper
+    return 1.0 / loss_rate if loss_rate > 0.0 else np.inf
+
+
 def simulate(
     forcing_df: pd.DataFrame,
     params: HydrologyParameters,
@@ -27,6 +46,7 @@ def simulate(
     """Run the hydrologic model over forcing time steps and return outputs."""
     y: NDArray[np.float64] = initial_states.to_array()
     snow_roundoff = np.spacing(params.m_sn)
+    soil_roundoff = params.soil_roundoff
     flux_history: list[HydrologyFluxes] = []
     states_history: list[HydrologyStates] = []
     time_index = pd.DatetimeIndex(forcing_df["time"])
@@ -64,9 +84,12 @@ def simulate(
         snowing = forcings.t <= params.t_0 and forcings.p_t > 0
         # Near zero, snow decays on the timescale m_sn / melt_potential.
         # Limit internal steps during melt to resolve a nearly empty pack.
+        soil_input = forcings.p_t if forcings.t > params.t_0 else 0.0
         max_step = np.inf
         if melt_potential > 0 and (snow_start > 0 or snowing):
             max_step = params.m_sn / melt_potential
+            soil_input += melt_potential
+        max_step = min(max_step, _soil_step_limit(y[1], soil_input, forcings.e_p, params))
 
         sol = solve_ivp(
             solve_ivp_fun,
@@ -80,13 +103,17 @@ def simulate(
             raise RuntimeError(f"Solver failed at {current_time}: {sol.message}")
 
         y = sol.y[:, -1].copy()
-        # Only soil and groundwater retain the minimum liquid storage.
-        y[1:] = np.maximum(params.min_storage, y[1:])
-        # Discard only roundoff at the snowmelt storage scale.
+        # Only groundwater retains a positive storage minimum.
+        y[2:] = np.maximum(params.min_storage, y[2:])
+        # Discard only roundoff at the respective snowmelt and ET scales.
         if y[0] < -snow_roundoff:
             raise RuntimeError(f"Negative snow storage at {current_time}: {y[0]} m")
         if y[0] < snow_roundoff:
             y[0] = 0.0
+        if y[1] < -soil_roundoff:
+            raise RuntimeError(f"Negative soil storage at {current_time}: {y[1]} m")
+        if y[1] < soil_roundoff:
+            y[1] = 0.0
 
         current_state = HydrologyStates.from_array(y)
         states_history.append(current_state)

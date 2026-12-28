@@ -20,11 +20,11 @@ def test_warm_hours_do_not_create_snow_or_melt() -> None:
     assert (result.states.s_sn == 0.0).all()
     assert (result.fluxes.p_sn == 0.0).all()
     assert (result.fluxes.f_sm == 0.0).all()
-    assert (result.states[["s_s", "s_gwa", "s_gwp"]] >= params.min_storage).all().all()
+    assert (result.states[["s_gwa", "s_gwp"]] >= params.min_storage).all().all()
 
 
 def test_trace_snowfall_and_thaw_conserve_water_hourly() -> None:
-    # Accumulate less than the liquid storage minimum, then melt in warm weather.
+    # Accumulate less than the groundwater minimum, then melt in warm weather.
     forcing = pd.DataFrame({
         "time": pd.date_range("2013-04-01", periods=26, freq="h", tz="UTC"),
         "temperature_2m_C": [-2.0, 0.0] + [30.0] * 24,

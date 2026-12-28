@@ -230,7 +230,12 @@ def solve_ivp_fun(
     forcings: HydrologyForcings,
 ) -> NDArray[Any]:
     """RHS callback for ``scipy.integrate.solve_ivp``."""
-    fluxes = compute_fluxes(t, HydrologyStates.from_array(y), params, forcings)
+    states = HydrologyStates.from_array(y)
+    # Below floating-point resolution at the ET scale, taper the exponential
+    # tail continuously so the solver's squared error estimate cannot underflow.
+    if 0.0 < states.s_s < params.soil_roundoff:
+        states.s_s *= states.s_s / params.soil_roundoff
+    fluxes = compute_fluxes(t, states, params, forcings)
     return fluxes.compute_derivatives().to_array()
 
 
