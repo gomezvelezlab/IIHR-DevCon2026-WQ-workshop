@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import InitVar, dataclass, field, replace
 from math import ulp
 from typing import Any
 from typing import Literal
@@ -217,10 +217,8 @@ class HydrologyParameters:
         metadata={"unit": "km2", "description": "drainage area"},
     )
 
-    min_storage: float = field(
-        default=0.001,
-        metadata={"unit": "m", "description": "minimum groundwater storage"},
-    )
+    # Accept old workshop notebooks and parameter files. No store is refilled.
+    min_storage: InitVar[float | None] = None
 
     @property
     def soil_roundoff(self) -> float:

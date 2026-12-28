@@ -12,7 +12,7 @@ from scipy.integrate import solve_ivp
 from tqdm.auto import tqdm
 
 from .constants import MILLIMETERS_PER_HOUR_TO_METERS_PER_SECOND, SECONDS_PER_HOUR
-from .physics import potential_snowmelt, route_flux_to_discharge, solve_ivp_fun
+from .physics import potential_snowmelt, route_flux_to_discharge, solve_ivp_fun, tile_drainage_flux
 from .types import HydrologyFluxes, HydrologyForcings, HydrologyParameters
 from .types import HydrologySimulationResult, HydrologyStates
 
@@ -34,6 +34,22 @@ def _soil_step_limit(
     # unit storage peak at the wet end for the model's beta_s >= 1.
     loss_rate = et / (lower + params.m_s * params.s_max) + drainage / upper
     return 1.0 / loss_rate if loss_rate > 0.0 else np.inf
+
+
+def _groundwater_step_limit(active_upper: float, params: HydrologyParameters) -> float:
+    """Resolve the shortest groundwater recession timescale this hour [s]."""
+    # With beta_gwac >= 1 and nonnegative tile activation storage, losses
+    # per unit active storage are greatest at the wettest possible state.
+    fastest = params.k_gwpc
+    if active_upper > 0.0:
+        fraction = active_upper / params.s_gwa_max
+        losses = (
+            params.k_gwac * fraction**params.beta_gwac
+            + params.k_gwap * fraction
+            + tile_drainage_flux(active_upper, params)
+        )
+        fastest = max(fastest, losses / active_upper)
+    return 1.0 / fastest if fastest > 0.0 else np.inf
 
 
 def simulate(
@@ -92,6 +108,9 @@ def simulate(
             max_step = params.m_sn / melt_potential
             soil_input += melt_potential
         max_step = min(max_step, _soil_step_limit(y[1], soil_input, forcings.e_p, params))
+        # At most all soil water, rainfall and potential melt can recharge active GW.
+        active_upper = y[2] + y[1] + soil_input * SECONDS_PER_HOUR
+        max_step = min(max_step, _groundwater_step_limit(active_upper, params))
 
         # Only the storages carry over. Start each flux integral at zero.
         sol = solve_ivp(
@@ -109,8 +128,8 @@ def simulate(
         y = sol.y[:n_states, -1].copy()
         mean_rates = sol.y[n_states:, -1] / SECONDS_PER_HOUR
         flux_history.append(HydrologyFluxes.from_array(mean_rates))
-        # Only groundwater retains a positive storage minimum.
-        y[2:] = np.maximum(params.min_storage, y[2:])
+        if y[2] < 0.0 or y[3] < 0.0:
+            raise RuntimeError(f"Negative groundwater storage at {current_time}: {y[2:]} m")
         # Discard only roundoff at the respective snowmelt and ET scales.
         if y[0] < -snow_roundoff:
             raise RuntimeError(f"Negative snow storage at {current_time}: {y[0]} m")

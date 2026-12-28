@@ -20,7 +20,7 @@ def _storm() -> pd.DataFrame:
 
 @pytest.mark.parametrize("tiles", ["relative_storage", "none"])
 def test_hourly_fluxes_close_all_stores_and_feed_routing(tiles: TileDrainageMethod) -> None:
-    params = HydrologyParameters(min_storage=0.0, tile_drainage_method=tiles)
+    params = HydrologyParameters(tile_drainage_method=tiles)
     initial = HydrologyStates(s_sn=0.0, s_s=0.03, s_gwa=0.6, s_gwp=0.2)
     weather = _storm()
     result = simulate(weather, params, initial)
@@ -44,14 +44,14 @@ def test_hourly_fluxes_close_all_stores_and_feed_routing(tiles: TileDrainageMeth
     np.testing.assert_allclose(result.discharge_cms, routed, rtol=0, atol=1e-11)
 
 
-def test_rapid_groundwater_recession_precedes_the_storage_minimum() -> None:
-    params = HydrologyParameters(k_gwpc=1 / SECONDS_PER_HOUR, k_gwap=0.0, min_storage=0.001)
+def test_passive_groundwater_recession_conserves_water() -> None:
+    params = HydrologyParameters(k_gwpc=1 / SECONDS_PER_HOUR, k_gwap=0.0)
     initial = HydrologyStates(s_sn=0.0, s_s=0.0, s_gwa=0.0, s_gwp=0.002)
     result = simulate(_storm().iloc[:1], params, initial)
-    # Passive GW decays exponentially over the hour before the minimum is applied.
+    # Passive GW decays exponentially over the hour.
     expected = initial.s_gwp * (1 - np.exp(-1.0))
     assert result.fluxes.q_gwpc.iloc[0] * SECONDS_PER_HOUR == pytest.approx(expected, rel=1e-6)
-    assert result.states.s_gwp.iloc[0] == params.min_storage
+    assert result.states.s_gwp.iloc[0] == pytest.approx(initial.s_gwp - expected, rel=1e-6)
     assert result.fluxes.q_gwac.iloc[0] == 0.0
 
 
