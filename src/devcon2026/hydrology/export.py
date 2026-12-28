@@ -39,9 +39,9 @@ def export_nitrogen_hydrology_inputs(
 ) -> dict[str, Path]:
     """Write hydrologic outputs in the shape expected by nitrogen demos.
 
-    `states<prefix>` stores hydrologic storages in meters and
-    `fluxes<prefix>` stores hydrologic fluxes in meters per second, matching
-    the chucho-branch notebook that converts those values to nitrogen units.
+    Each timestamp labels the start of the hour. `states<prefix>` stores
+    end-of-hour storages in meters and `fluxes<prefix>` stores hourly mean
+    rates in meters per second.
     """
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)

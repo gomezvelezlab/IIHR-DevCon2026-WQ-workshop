@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import InitVar, dataclass, field, replace
+from math import ulp
 from typing import Any
 from typing import Literal
 
@@ -16,7 +17,12 @@ TileDrainageMethod = Literal["relative_storage", "water_table", "none"]
 
 @dataclass
 class HydrologySimulationResult:
-    """Container for main simulation outputs indexed by model time."""
+    """Hourly results indexed by interval start.
+
+    States are end-of-hour storages [m]. Fluxes are hourly mean rates
+    [m/s]. Multiply by 3600 s to obtain each hour's water depth [m].
+    Discharge is the mean routed outlet flow over the same hour [m³/s].
+    """
 
     discharge_cms: pd.Series
     states: pd.DataFrame
@@ -52,8 +58,8 @@ class HydrologyDerivatives(ArrayConvertible):
 
 
 @dataclass
-class HydrologyFluxes:
-    """Instantaneous hydrologic fluxes for a model time step."""
+class HydrologyFluxes(ArrayConvertible):
+    """Hydrologic rates [m/s], instantaneous in the RHS or averaged for output."""
 
     p_sn: float = field(metadata={"unit": "m/s", "description": "snow precipitation"})
     f_sm: float = field(metadata={"unit": "m/s", "description": "snowmelt"})
@@ -211,10 +217,13 @@ class HydrologyParameters:
         metadata={"unit": "km2", "description": "drainage area"},
     )
 
-    min_storage: float = field(
-        default=0.001,
-        metadata={"unit": "m", "description": "minimum storage"},
-    )
+    # Accept old workshop notebooks and parameter files. No store is refilled.
+    min_storage: InitVar[float | None] = None
+
+    @property
+    def soil_roundoff(self) -> float:
+        """Floating-point resolution at the soil ET storage scale [m]."""
+        return ulp(self.m_s * self.s_max)
 
     def with_updates(self, updates: dict[str, Any]) -> "HydrologyParameters":
         """Return a copy with selected parameter updates."""
